@@ -81,6 +81,7 @@ async def websocket_endpoint(ws: WebSocket):
             results = (await asyncio.to_thread(
                 model.predict,
                 frame,
+                imgsz=960,
                 conf=conf_th,
                 iou=iou_th,
                 device=device_mode,

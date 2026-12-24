@@ -280,8 +280,8 @@
     function sendFrameLoop() {
       if (ws.readyState === WebSocket.OPEN && !busy && video.videoWidth > 0) {
         busy = true;
-        sendCanvas.width = 960;
-        sendCanvas.height = 540;
+        sendCanvas.width = 1280;
+        sendCanvas.height = 720;
         if (mirror) {
           sendCtx.translate(sendCanvas.width, 0);
           sendCtx.scale(-1, 1);
