@@ -1,0 +1,6 @@
+venv/
+.DS_Store
+__pycache__/
+capturas_manos/
+dataset_yolo/
+dataset_raw/
