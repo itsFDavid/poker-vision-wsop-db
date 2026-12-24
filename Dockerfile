@@ -17,9 +17,9 @@ RUN pip install --no-cache-dir torch torchvision --index-url https://download.py
 
 COPY app.py .
 COPY static ./static
-COPY runs/detect/daily_blitz-6/weights/best.pt ./best.pt
+COPY runs/detect/daily_blitz-6/weights/best.onnx ./best.onnx
 
-ENV MODEL_PATH=/app/best.pt
+ENV MODEL_PATH=/app/best.onnx
 ENV DEVICE_MODE=cpu
 
 EXPOSE 8000
