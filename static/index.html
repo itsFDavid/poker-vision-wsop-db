@@ -1,319 +1,432 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="es">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Daily Blitz Poker Vision</title>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #0f172a;
-      color: #f8fafc;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      padding: 16px;
-      gap: 14px;
-    }
-    h1 { margin: 0; font-size: 1.3rem; letter-spacing: 0.3px; }
-    .stage {
-      position: relative;
-      width: 100%;
-      max-width: 960px;
-      aspect-ratio: 16 / 9;
-      background: #000;
-      border-radius: 12px;
-      overflow: hidden;
-      border: 1px solid #334155;
-    }
-    video, canvas {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-    }
-    .mirror { transform: scaleX(-1); }
-    .controls {
-      width: 100%;
-      max-width: 960px;
-      background: #1e293b;
-      padding: 12px 16px;
-      border-radius: 10px;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 16px;
-      align-items: center;
-      justify-content: space-between;
-      border: 1px solid #334155;
-    }
-    .ctrl-group { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; }
-    button, select {
-      background: #334155;
-      color: #f8fafc;
-      border: 1px solid #475569;
-      padding: 6px 12px;
-      border-radius: 6px;
-      cursor: pointer;
-    }
-    button:hover { background: #475569; }
-    .status-bar {
-      width: 100%;
-      max-width: 960px;
-      display: flex;
-      justify-content: space-between;
-      font-size: 0.95rem;
-      color: #cbd5e1;
-    }
-    .history {
-      width: 100%;
-      max-width: 960px;
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 10px;
-      padding: 12px 16px;
-    }
-    .history h2 { margin: 0 0 8px 0; font-size: 1rem; }
-    .history-list {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      max-height: 180px;
-      overflow-y: auto;
-      font-size: 0.85rem;
-      color: #e2e8f0;
-    }
-    .tag {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-weight: 600;
-      margin-right: 6px;
-    }
-    .tag-win { background: #facc15; color: #0f172a; }
-    .tag-tie { background: #38bdf8; color: #0f172a; }
-  </style>
-</head>
-<body>
-  <h1>Daily Blitz Poker Vision — Web</h1>
-
-  <div class="status-bar">
-    <div id="counts">Mesa: 0/5 | Izq: 0/2 | Der: 0/2 | Raw: 0</div>
-    <div id="conn">Conectando...</div>
-  </div>
-
-  <div class="stage">
-    <video id="video" autoplay playsinline muted></video>
-    <canvas id="overlay"></canvas>
-  </div>
-
-  <div class="controls">
-    <div class="ctrl-group">
-      <label>Confianza: <strong id="confVal">0.40</strong></label>
-      <input id="confSlider" type="range" min="0.10" max="0.90" step="0.05" value="0.40" />
-    </div>
-    <div class="ctrl-group">
-      <label>IoU: <strong id="iouVal">0.45</strong></label>
-      <input id="iouSlider" type="range" min="0.15" max="0.90" step="0.05" value="0.45" />
-    </div>
-    <div class="ctrl-group">
-      <label>Device:</label>
-      <select id="deviceSelect">
-        <option value="mps" selected>MPS (M3)</option>
-        <option value="cpu">CPU</option>
-      </select>
-    </div>
-    <div class="ctrl-group">
-      <button id="mirrorBtn">Espejo: OFF</button>
-      <button id="boxesBtn">Cajas: ON</button>
-    </div>
-  </div>
-
-  <div class="history">
-    <h2>Historial de manos detectadas</h2>
-    <div id="historyList" class="history-list">
-      <div>Aún no hay manos completas detectadas.</div>
-    </div>
-  </div>
-
-  <script>
-    const video = document.getElementById("video");
-    const overlay = document.getElementById("overlay");
-    const ctx = overlay.getContext("2d");
-
-    const confSlider = document.getElementById("confSlider");
-    const confVal = document.getElementById("confVal");
-    const iouSlider = document.getElementById("iouSlider");
-    const iouVal = document.getElementById("iouVal");
-    const deviceSelect = document.getElementById("deviceSelect");
-    const mirrorBtn = document.getElementById("mirrorBtn");
-    const boxesBtn = document.getElementById("boxesBtn");
-    const countsEl = document.getElementById("counts");
-    const connEl = document.getElementById("conn");
-    const historyList = document.getElementById("historyList");
-
-    let mirror = false;
-    let showBoxes = true;
-    let lastSignature = null;
-    let busy = false;
-    let lastData = null;
-
-    const sendCanvas = document.createElement("canvas");
-    const sendCtx = sendCanvas.getContext("2d");
-
-    confSlider.oninput = () => confVal.textContent = Number(confSlider.value).toFixed(2);
-    iouSlider.oninput = () => iouVal.textContent = Number(iouSlider.value).toFixed(2);
-    mirrorBtn.onclick = () => {
-      mirror = !mirror;
-      mirrorBtn.textContent = `Espejo: ${mirror ? "ON" : "OFF"}`;
-      video.classList.toggle("mirror", mirror);
-    };
-    boxesBtn.onclick = () => {
-      showBoxes = !showBoxes;
-      boxesBtn.textContent = `Cajas: ${showBoxes ? "ON" : "OFF"}`;
-    };
-
-    const wsProtocol = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${wsProtocol}://${location.host}/ws`);
-
-    ws.onopen = () => { connEl.textContent = "Conectado (WS activo)"; };
-    ws.onclose = () => { connEl.textContent = "Desconectado"; };
-    ws.onmessage = (event) => {
-      lastData = JSON.parse(event.data);
-      busy = false;
-      updateUI(lastData);
-    };
-
-    function updateUI(data) {
-      countsEl.textContent = `Mesa: ${data.counts.board}/5 | Izq: ${data.counts.left}/2 | Der: ${data.counts.right}/2 | Raw: ${data.counts.raw}`;
-      const ev = data.evaluation;
-      if (ev && !ev.error) {
-        const sig = `${ev.board_cards.join(",")}|${ev.left_cards.join(",")}|${ev.right_cards.join(",")}`;
-        if (sig !== lastSignature) {
-          lastSignature = sig;
-          if (historyList.children.length === 1 && historyList.textContent.includes("Aún no hay")) {
-            historyList.innerHTML = "";
-          }
-          const row = document.createElement("div");
-          const badge = ev.winner === "TIE"
-            ? `<span class="tag tag-tie">EMPATE</span>`
-            : `<span class="tag tag-win">${ev.winner === "LEFT" ? "IZQUIERDA" : "DERECHA"}</span>`;
-          row.innerHTML = `${badge} Izq: ${ev.left_name} (${ev.left_cards.join(" ")}) vs Der: ${ev.right_name} (${ev.right_cards.join(" ")})`;
-          historyList.prepend(row);
-        }
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Daily Blitz Poker Vision</title>
+    <style>
+      * {
+        box-sizing: border-box;
       }
-    }
-
-    function drawBox(box, color, label, lineWidth = 2) {
-      const [x1, y1, x2, y2] = box;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = lineWidth;
-      ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-      if (label) {
-        ctx.font = "bold 16px sans-serif";
-        ctx.fillStyle = color;
-        ctx.fillText(label, x1, Math.max(16, y1 - 6));
+      body {
+        margin: 0;
+        font-family:
+          -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: #0f172a;
+        color: #f8fafc;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 16px;
+        gap: 14px;
       }
-    }
-
-    function drawHighlight(box, title, pulse) {
-      const [x1, y1, x2, y2] = box;
-      const t = performance.now() / 1000;
-      const wave = (Math.sin(t * 7.0) + 1) / 2;
-      const isYellow = Math.floor(t * 3.0) % 2 === 0;
-      const rgb = isYellow ? "250, 204, 21" : "239, 68, 68";
-
-      if (pulse) {
-        const alpha = 0.10 + 0.25 * wave;
-        ctx.fillStyle = `rgba(${rgb}, ${alpha})`;
-        ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
-        ctx.strokeStyle = `rgb(${rgb})`;
-        ctx.lineWidth = 5;
-      } else {
-        ctx.strokeStyle = "rgba(148, 163, 184, 0.85)";
-        ctx.lineWidth = 2;
+      h1 {
+        margin: 0;
+        font-size: 1.3rem;
+        letter-spacing: 0.3px;
       }
-      ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-
-      ctx.font = "bold 18px sans-serif";
-      const tw = ctx.measureText(title).width;
-      const ty = Math.max(24, y1 - 8);
-      ctx.fillStyle = pulse ? `rgb(${rgb})` : "rgba(30, 41, 59, 0.9)";
-      ctx.fillRect(x1, ty - 22, tw + 16, 26);
-      ctx.fillStyle = pulse ? "#0f172a" : "#f8fafc";
-      ctx.fillText(title, x1 + 8, ty - 3);
-    }
-
-    function renderLoop() {
-      if (lastData && video.videoWidth > 0) {
-        if (overlay.width !== lastData.width || overlay.height !== lastData.height) {
-          overlay.width = lastData.width;
-          overlay.height = lastData.height;
-        }
-        ctx.clearRect(0, 0, overlay.width, overlay.height);
-
-        if (showBoxes) {
-          lastData.board.forEach(c => drawBox(c.box, "#38bdf8", `${c.label} ${c.conf}`, 3));
-          lastData.left.forEach(c => drawBox(c.box, "#f8fafc", `L:${c.label}`, 2));
-          lastData.right.forEach(c => drawBox(c.box, "#f8fafc", `R:${c.label}`, 2));
-        }
-
-        const ev = lastData.evaluation;
-        if (ev && !ev.error) {
-          if (ev.winner === "LEFT") {
-            drawHighlight(ev.left_box, `GANADORA: ${ev.left_name}`, true);
-            drawHighlight(ev.right_box, `${ev.right_name}`, false);
-          } else if (ev.winner === "RIGHT") {
-            drawHighlight(ev.right_box, `GANADORA: ${ev.right_name}`, true);
-            drawHighlight(ev.left_box, `${ev.left_name}`, false);
-          } else {
-            drawHighlight(ev.left_box, `EMPATE: ${ev.left_name}`, true);
-            drawHighlight(ev.right_box, `EMPATE: ${ev.right_name}`, true);
-          }
-        }
+      .stage {
+        position: relative;
+        width: 100%;
+        max-width: 960px;
+        aspect-ratio: 16 / 9;
+        background: #000;
+        border-radius: 12px;
+        overflow: hidden;
+        border: 1px solid #334155;
       }
-      requestAnimationFrame(renderLoop);
-    }
-
-    function sendFrameLoop() {
-      if (ws.readyState === WebSocket.OPEN && !busy && video.videoWidth > 0) {
-        busy = true;
-        sendCanvas.width = 1280;
-        sendCanvas.height = 720;
-        if (mirror) {
-          sendCtx.translate(sendCanvas.width, 0);
-          sendCtx.scale(-1, 1);
-        }
-        sendCtx.drawImage(video, 0, 0, sendCanvas.width, sendCanvas.height);
-        if (mirror) sendCtx.setTransform(1, 0, 0, 1, 0, 0);
-
-        ws.send(JSON.stringify({
-          image: sendCanvas.toDataURL("image/jpeg", 0.72),
-          conf: Number(confSlider.value),
-          iou: Number(iouSlider.value),
-          device: deviceSelect.value
-        }));
+      video,
+      canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
       }
-      setTimeout(sendFrameLoop, 80); // ~12 FPS fluidos
-    }
+      .controls {
+        width: 100%;
+        max-width: 960px;
+        background: #1e293b;
+        padding: 12px 16px;
+        border-radius: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        align-items: center;
+        justify-content: space-between;
+        border: 1px solid #334155;
+      }
+      .ctrl-group {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 0.9rem;
+      }
+      button,
+      select {
+        background: #334155;
+        color: #f8fafc;
+        border: 1px solid #475569;
+        padding: 6px 12px;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #475569;
+      }
+      .status-bar {
+        width: 100%;
+        max-width: 960px;
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.95rem;
+        color: #cbd5e1;
+      }
+      .history {
+        width: 100%;
+        max-width: 960px;
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 10px;
+        padding: 12px 16px;
+      }
+      .history h2 {
+        margin: 0 0 8px 0;
+        font-size: 1rem;
+      }
+      .history-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 180px;
+        overflow-y: auto;
+        font-size: 0.85rem;
+        color: #e2e8f0;
+      }
+      .tag {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-weight: 600;
+        margin-right: 6px;
+      }
+      .tag-win {
+        background: #facc15;
+        color: #0f172a;
+      }
+      .tag-tie {
+        background: #38bdf8;
+        color: #0f172a;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Daily Blitz Poker Vision — Web</h1>
 
-    async function startCamera() {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "environment" },
-        audio: false
-      });
-      video.srcObject = stream;
-      video.onloadedmetadata = () => {
-        renderLoop();
-        sendFrameLoop();
+    <div class="status-bar">
+      <div id="counts">Mesa: 0/5 | Izq: 0/2 | Der: 0/2 | Raw: 0</div>
+      <div id="conn">Conectando...</div>
+    </div>
+
+    <div class="stage">
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="overlay"></canvas>
+    </div>
+
+    <div class="controls">
+      <div class="ctrl-group">
+        <label>Confianza: <strong id="confVal">0.40</strong></label>
+        <input
+          id="confSlider"
+          type="range"
+          min="0.10"
+          max="0.90"
+          step="0.05"
+          value="0.40"
+        />
+      </div>
+      <div class="ctrl-group">
+        <label>IoU: <strong id="iouVal">0.45</strong></label>
+        <input
+          id="iouSlider"
+          type="range"
+          min="0.15"
+          max="0.90"
+          step="0.05"
+          value="0.45"
+        />
+      </div>
+      <div class="ctrl-group">
+        <label>Zoom: <strong id="zoomVal">1.0x</strong></label>
+        <input
+          id="zoomSlider"
+          type="range"
+          min="1.0"
+          max="2.5"
+          step="0.1"
+          value="1.0"
+        />
+      </div>
+      <div class="ctrl-group">
+        <label>Device:</label>
+        <select id="deviceSelect">
+          <option value="mps" selected>MPS (M3)</option>
+          <option value="cpu">CPU</option>
+        </select>
+      </div>
+      <div class="ctrl-group">
+        <button id="mirrorBtn">Espejo: OFF</button>
+        <button id="boxesBtn">Cajas: ON</button>
+      </div>
+    </div>
+
+    <div class="history">
+      <h2>Historial de manos detectadas</h2>
+      <div id="historyList" class="history-list">
+        <div>Aún no hay manos completas detectadas.</div>
+      </div>
+    </div>
+
+    <script>
+      const video = document.getElementById("video");
+      const overlay = document.getElementById("overlay");
+      const ctx = overlay.getContext("2d");
+
+      const confSlider = document.getElementById("confSlider");
+      const confVal = document.getElementById("confVal");
+      const iouSlider = document.getElementById("iouSlider");
+      const iouVal = document.getElementById("iouVal");
+      const zoomSlider = document.getElementById("zoomSlider");
+      const zoomVal = document.getElementById("zoomVal");
+      const deviceSelect = document.getElementById("deviceSelect");
+      const mirrorBtn = document.getElementById("mirrorBtn");
+      const boxesBtn = document.getElementById("boxesBtn");
+      const countsEl = document.getElementById("counts");
+      const connEl = document.getElementById("conn");
+      const historyList = document.getElementById("historyList");
+
+      let mirror = false;
+      let showBoxes = true;
+      let lastSignature = null;
+      let busy = false;
+      let lastData = null;
+
+      const sendCanvas = document.createElement("canvas");
+      const sendCtx = sendCanvas.getContext("2d");
+
+      function applyVideoTransform() {
+        const z = Number(zoomSlider.value);
+        const flip = mirror ? -1 : 1;
+        video.style.transform = `scale(${flip * z}, ${z})`;
+      }
+
+      confSlider.oninput = () =>
+        (confVal.textContent = Number(confSlider.value).toFixed(2));
+      iouSlider.oninput = () =>
+        (iouVal.textContent = Number(iouSlider.value).toFixed(2));
+      zoomSlider.oninput = () => {
+        zoomVal.textContent = `${Number(zoomSlider.value).toFixed(1)}x`;
+        applyVideoTransform();
       };
-    }
+      mirrorBtn.onclick = () => {
+        mirror = !mirror;
+        mirrorBtn.textContent = `Espejo: ${mirror ? "ON" : "OFF"}`;
+        applyVideoTransform();
+      };
+      boxesBtn.onclick = () => {
+        showBoxes = !showBoxes;
+        boxesBtn.textContent = `Cajas: ${showBoxes ? "ON" : "OFF"}`;
+      };
 
-    startCamera().catch(err => {
-      connEl.textContent = `Error de cámara: ${err.message}`;
-    });
-  </script>
-</body>
+      const wsProtocol = location.protocol === "https:" ? "wss" : "ws";
+      const ws = new WebSocket(`${wsProtocol}://${location.host}/ws`);
+
+      ws.onopen = () => {
+        connEl.textContent = "Conectado (WS activo)";
+      };
+      ws.onclose = () => {
+        connEl.textContent = "Desconectado";
+      };
+      ws.onmessage = (event) => {
+        lastData = JSON.parse(event.data);
+        busy = false;
+        updateUI(lastData);
+      };
+
+      function updateUI(data) {
+        countsEl.textContent = `Mesa: ${data.counts.board}/5 | Izq: ${data.counts.left}/2 | Der: ${data.counts.right}/2 | Raw: ${data.counts.raw}`;
+        const ev = data.evaluation;
+        if (ev && !ev.error) {
+          const sig = `${ev.board_cards.join(",")}|${ev.left_cards.join(",")}|${ev.right_cards.join(",")}`;
+          if (sig !== lastSignature) {
+            lastSignature = sig;
+            if (
+              historyList.children.length === 1 &&
+              historyList.textContent.includes("Aún no hay")
+            ) {
+              historyList.innerHTML = "";
+            }
+            const row = document.createElement("div");
+            const badge =
+              ev.winner === "TIE"
+                ? `<span class="tag tag-tie">EMPATE</span>`
+                : `<span class="tag tag-win">${ev.winner === "LEFT" ? "IZQUIERDA" : "DERECHA"}</span>`;
+            row.innerHTML = `${badge} Izq: ${ev.left_name} (${ev.left_cards.join(" ")}) vs Der: ${ev.right_name} (${ev.right_cards.join(" ")})`;
+            historyList.prepend(row);
+          }
+        }
+      }
+
+      function drawBox(box, color, label, lineWidth = 2) {
+        const [x1, y1, x2, y2] = box;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lineWidth;
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        if (label) {
+          ctx.font = "bold 16px sans-serif";
+          ctx.fillStyle = color;
+          ctx.fillText(label, x1, Math.max(16, y1 - 6));
+        }
+      }
+
+      function drawHighlight(box, title, pulse) {
+        const [x1, y1, x2, y2] = box;
+        const t = performance.now() / 1000;
+        const wave = (Math.sin(t * 7.0) + 1) / 2;
+        const isYellow = Math.floor(t * 3.0) % 2 === 0;
+        const rgb = isYellow ? "250, 204, 21" : "239, 68, 68";
+
+        if (pulse) {
+          const alpha = 0.1 + 0.25 * wave;
+          ctx.fillStyle = `rgba(${rgb}, ${alpha})`;
+          ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+          ctx.strokeStyle = `rgb(${rgb})`;
+          ctx.lineWidth = 5;
+        } else {
+          ctx.strokeStyle = "rgba(148, 163, 184, 0.85)";
+          ctx.lineWidth = 2;
+        }
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+
+        ctx.font = "bold 18px sans-serif";
+        const tw = ctx.measureText(title).width;
+        const ty = Math.max(24, y1 - 8);
+        ctx.fillStyle = pulse ? `rgb(${rgb})` : "rgba(30, 41, 59, 0.9)";
+        ctx.fillRect(x1, ty - 22, tw + 16, 26);
+        ctx.fillStyle = pulse ? "#0f172a" : "#f8fafc";
+        ctx.fillText(title, x1 + 8, ty - 3);
+      }
+
+      function renderLoop() {
+        if (lastData && video.videoWidth > 0) {
+          if (
+            overlay.width !== lastData.width ||
+            overlay.height !== lastData.height
+          ) {
+            overlay.width = lastData.width;
+            overlay.height = lastData.height;
+          }
+          ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+          if (showBoxes) {
+            lastData.board.forEach((c) =>
+              drawBox(c.box, "#38bdf8", `${c.label} ${c.conf}`, 3),
+            );
+            lastData.left.forEach((c) =>
+              drawBox(c.box, "#f8fafc", `L:${c.label}`, 2),
+            );
+            lastData.right.forEach((c) =>
+              drawBox(c.box, "#f8fafc", `R:${c.label}`, 2),
+            );
+          }
+
+          const ev = lastData.evaluation;
+          if (ev && !ev.error) {
+            if (ev.winner === "LEFT") {
+              drawHighlight(ev.left_box, `GANADORA: ${ev.left_name}`, true);
+              drawHighlight(ev.right_box, `${ev.right_name}`, false);
+            } else if (ev.winner === "RIGHT") {
+              drawHighlight(ev.right_box, `GANADORA: ${ev.right_name}`, true);
+              drawHighlight(ev.left_box, `${ev.left_name}`, false);
+            } else {
+              drawHighlight(ev.left_box, `EMPATE: ${ev.left_name}`, true);
+              drawHighlight(ev.right_box, `EMPATE: ${ev.right_name}`, true);
+            }
+          }
+        }
+        requestAnimationFrame(renderLoop);
+      }
+
+      function sendFrameLoop() {
+        if (
+          ws.readyState === WebSocket.OPEN &&
+          !busy &&
+          video.videoWidth > 0 &&
+          video.videoHeight > 0
+        ) {
+          const zoom = Number(zoomSlider.value);
+          const vw = video.videoWidth;
+          const vh = video.videoHeight;
+          const sw = vw / zoom;
+          const sh = vh / zoom;
+          const sx = (vw - sw) / 2;
+          const sy = (vh - sh) / 2;
+
+          sendCanvas.width = 1280;
+          sendCanvas.height = 720;
+
+          sendCtx.save();
+          if (mirror) {
+            sendCtx.translate(sendCanvas.width, 0);
+            sendCtx.scale(-1, 1);
+          }
+          sendCtx.drawImage(
+            video,
+            sx,
+            sy,
+            sw,
+            sh,
+            0,
+            0,
+            sendCanvas.width,
+            sendCanvas.height,
+          );
+          sendCtx.restore();
+
+          const dataUrl = sendCanvas.toDataURL("image/jpeg", 0.7);
+          busy = true;
+          ws.send(
+            JSON.stringify({
+              image: dataUrl,
+              conf: Number(confSlider.value),
+              iou: Number(iouSlider.value),
+              device: deviceSelect.value,
+            }),
+          );
+        }
+        setTimeout(sendFrameLoop, 80); // ~12 FPS máx
+      }
+
+      async function startCamera() {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            facingMode: "environment",
+          },
+          audio: false,
+        });
+        video.srcObject = stream;
+        video.onloadedmetadata = () => {
+          applyVideoTransform();
+          renderLoop();
+          sendFrameLoop();
+        };
+      }
+
+      startCamera().catch((err) => {
+        connEl.textContent = `Error de cámara: ${err.message}`;
+      });
+    </script>
+  </body>
 </html>
