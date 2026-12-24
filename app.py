@@ -7,12 +7,16 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from ultralytics import YOLO
 from treys import Card, Evaluator
+import os
+import asyncio
 
-MODEL_PATH = "runs/detect/daily_blitz-6/weights/best.pt"
+MODEL_PATH = os.getenv("MODEL_PATH", "runs/detect/daily_blitz-6/weights/best.pt")
+DEFAULT_DEVICE = os.getenv("DEVICE_MODE", "cpu")
+
 model = YOLO(MODEL_PATH)
 evaluator = Evaluator()
 
-app = FastAPI(title="Daily Blitz Poker Vision Web")
+app = FastAPI(title="Daily Blitz Poker Vision Web", docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 def yolo_to_treys(label: str):
@@ -39,17 +43,30 @@ async def root():
     with open("static/index.html", "r", encoding="utf-8") as f:
         return f.read()
 
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
     try:
         while True:
             raw_msg = await ws.receive_text()
+            if len(raw_msg) > 1_500_000:  # ~1.5 MB máx
+                continue
+            try:
+                payload = json.loads(raw_msg)
+                conf_th = max(0.05, min(0.95, float(payload.get("conf", 0.40))))
+                iou_th = max(0.10, min(0.95, float(payload.get("iou", 0.45))))
+            except (ValueError, TypeError, KeyError):
+                continue
+            
             payload = json.loads(raw_msg)
 
             conf_th = float(payload.get("conf", 0.40))
             iou_th = float(payload.get("iou", 0.45))
-            device_mode = payload.get("device", "mps")
+            device_mode = DEFAULT_DEVICE
 
             # Decodificar imagen JPEG enviada en base64 desde el navegador
             img_b64 = payload["image"].split(",")[-1]
@@ -61,13 +78,14 @@ async def websocket_endpoint(ws: WebSocket):
 
             h, w = frame.shape[:2]
 
-            results = model.predict(
+            results = (await asyncio.to_thread(
+                model.predict,
                 frame,
                 conf=conf_th,
                 iou=iou_th,
                 device=device_mode,
-                verbose=False
-            )[0]
+                verbose=False,
+            ))[0]
 
             detections = []
             for box in results.boxes:
