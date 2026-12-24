@@ -10,11 +10,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY requirements.txt .
 
-# Instalar PyTorch CPU y el resto en un solo paso limpio
 RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
     && pip install --no-cache-dir -r requirements.txt \
     && pip uninstall -y opencv-python \
-    && pip install --no-cache-dir opencv-python-headless
+    && pip install --no-cache-dir --force-reinstall --no-deps opencv-python-headless
 
 COPY app.py .
 COPY static ./static
