@@ -1,5 +1,10 @@
 import base64
 import json
+import logging
+import os
+import time
+import asyncio
+
 import cv2
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -7,12 +12,18 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from ultralytics import YOLO
 from treys import Card, Evaluator
-import os
-import asyncio
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s",
+)
+logger = logging.getLogger("poker-vision")
 
 MODEL_PATH = os.getenv("MODEL_PATH", "runs/detect/daily_blitz-6/weights/best.pt")
 DEFAULT_DEVICE = os.getenv("DEVICE_MODE", "cpu")
+IMGSZ = int(os.getenv("IMGSZ", "800"))  # 800 = punto óptimo CPU/distancia
 
+logger.info(f"Cargando modelo: {MODEL_PATH} | device={DEFAULT_DEVICE} | imgsz={IMGSZ}")
 model = YOLO(MODEL_PATH)
 evaluator = Evaluator()
 
@@ -45,48 +56,53 @@ async def root():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    return {"status": "ok", "imgsz": IMGSZ, "device": DEFAULT_DEVICE}
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
+    logger.info("Cliente WebSocket conectado")
+    frame_count = 0
     try:
         while True:
+            t_start = time.perf_counter()
             raw_msg = await ws.receive_text()
             if len(raw_msg) > 1_500_000:  # ~1.5 MB máx
+                logger.warning(f"Payload descartado por tamaño: {len(raw_msg)/1024:.0f} KB")
                 continue
+
             try:
                 payload = json.loads(raw_msg)
                 conf_th = max(0.05, min(0.95, float(payload.get("conf", 0.40))))
                 iou_th = max(0.10, min(0.95, float(payload.get("iou", 0.45))))
             except (ValueError, TypeError, KeyError):
                 continue
-            
-            payload = json.loads(raw_msg)
 
-            conf_th = float(payload.get("conf", 0.40))
-            iou_th = float(payload.get("iou", 0.45))
             device_mode = DEFAULT_DEVICE
 
-            # Decodificar imagen JPEG enviada en base64 desde el navegador
+            # Decodificar imagen JPEG
+            t_dec0 = time.perf_counter()
             img_b64 = payload["image"].split(",")[-1]
             img_bytes = base64.b64decode(img_b64)
             np_arr = np.frombuffer(img_bytes, np.uint8)
             frame = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
             if frame is None:
                 continue
-
+            decode_ms = (time.perf_counter() - t_dec0) * 1000
             h, w = frame.shape[:2]
 
+            # Inferencia YOLO
+            t_inf0 = time.perf_counter()
             results = (await asyncio.to_thread(
                 model.predict,
                 frame,
-                imgsz=960,
+                imgsz=IMGSZ,
                 conf=conf_th,
                 iou=iou_th,
                 device=device_mode,
                 verbose=False,
             ))[0]
+            infer_ms = (time.perf_counter() - t_inf0) * 1000
 
             detections = []
             for box in results.boxes:
@@ -104,7 +120,6 @@ async def websocket_endpoint(ws: WebSocket):
                     "cy": cy
                 })
 
-            # Quedarnos con la detección de mayor confianza por carta
             unique = {}
             for d in detections:
                 if d["treys"] is None:
@@ -136,12 +151,7 @@ async def websocket_endpoint(ws: WebSocket):
                     name_l = evaluator.class_to_string(evaluator.get_rank_class(score_l))
                     name_r = evaluator.class_to_string(evaluator.get_rank_class(score_r))
 
-                    if score_l < score_r:
-                        winner = "LEFT"
-                    elif score_r < score_l:
-                        winner = "RIGHT"
-                    else:
-                        winner = "TIE"
+                    winner = "LEFT" if score_l < score_r else ("RIGHT" if score_r < score_l else "TIE")
 
                     evaluation = {
                         "winner": winner,
@@ -156,6 +166,19 @@ async def websocket_endpoint(ws: WebSocket):
                 except Exception as e:
                     evaluation = {"error": str(e)}
 
+            total_ms = (time.perf_counter() - t_start) * 1000
+            avg_conf = round(sum(d["conf"] for d in detections) / len(detections), 2) if detections else 0.0
+            payload_kb = round(len(raw_msg) / 1024, 1)
+
+            frame_count += 1
+            if frame_count % 10 == 0:  # loguear cada 10 frames para no inundar Dokploy
+                logger.info(
+                    f"frame={frame_count} | {w}x{h} ({payload_kb}KB) | "
+                    f"dec={decode_ms:.1f}ms inf={infer_ms:.0f}ms tot={total_ms:.0f}ms | "
+                    f"raw={len(detections)} uniq={len(cards)} avg_conf={avg_conf:.2f} | "
+                    f"B={len(board)} L={len(left_hand)} R={len(right_hand)}"
+                )
+
             await ws.send_json({
                 "width": w,
                 "height": h,
@@ -165,6 +188,14 @@ async def websocket_endpoint(ws: WebSocket):
                     "right": len(right_hand),
                     "raw": len(detections),
                 },
+                "metrics": {
+                    "infer_ms": round(infer_ms, 1),
+                    "decode_ms": round(decode_ms, 1),
+                    "total_ms": round(total_ms, 1),
+                    "payload_kb": payload_kb,
+                    "avg_conf": avg_conf,
+                    "imgsz": IMGSZ,
+                },
                 "board": board,
                 "left": left_hand,
                 "right": right_hand,
@@ -172,4 +203,4 @@ async def websocket_endpoint(ws: WebSocket):
             })
 
     except WebSocketDisconnect:
-        pass
+        logger.info(f"Cliente WebSocket desconectado (frames={frame_count})")
