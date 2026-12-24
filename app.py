@@ -21,7 +21,7 @@ logger = logging.getLogger("poker-vision")
 
 MODEL_PATH = os.getenv("MODEL_PATH", "runs/detect/daily_blitz-6/weights/best.pt")
 DEFAULT_DEVICE = os.getenv("DEVICE_MODE", "cpu")
-IMGSZ = int(os.getenv("IMGSZ", "800"))  # 800 = punto óptimo CPU/distancia
+IMGSZ = int(os.getenv("IMGSZ", "640"))
 
 logger.info(f"Cargando modelo: {MODEL_PATH} | device={DEFAULT_DEVICE} | imgsz={IMGSZ}")
 model = YOLO(MODEL_PATH)
@@ -129,7 +129,14 @@ async def websocket_endpoint(ws: WebSocket):
             cards = list(unique.values())
 
             board, left_hand, right_hand = [], [], []
-            if cards:
+            if len(cards) == 9:
+                sorted_by_y = sorted(cards, key=lambda c: c["cy"])
+                board = sorted_by_y[:5]
+                bottom_cards = sorted_by_y[5:]
+                mid_x = sum(c["cx"] for c in bottom_cards) / 4
+                left_hand = [c for c in bottom_cards if c["cx"] < mid_x]
+                right_hand = [c for c in bottom_cards if c["cx"] >= mid_x]
+            elif cards:
                 ys = [c["cy"] for c in cards]
                 mid_y = (min(ys) + max(ys)) / 2 if (max(ys) - min(ys)) > 80 else h * 0.52
                 board = [c for c in cards if c["cy"] < mid_y]

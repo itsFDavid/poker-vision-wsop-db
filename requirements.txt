@@ -6,3 +6,4 @@ opencv-python-headless
 ultralytics
 treys
 onnxruntime
+onnx
