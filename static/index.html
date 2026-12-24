@@ -384,6 +384,13 @@
           sendCanvas.height = 540;
 
           sendCtx.save();
+          sendCtx.filter = "brightness(0.85) contrast(1.20) saturate(1.10)";
+          if (mirror) {
+            sendCtx.translate(sendCanvas.width, 0);
+            sendCtx.scale(-1, 1);
+          }
+          sendCtx.drawImage(video, sx, sy, sw, sh, 0, 0, sendCanvas.width, sendCanvas.height);
+          sendCtx.restore();
           if (mirror) {
             sendCtx.translate(sendCanvas.width, 0);
             sendCtx.scale(-1, 1);

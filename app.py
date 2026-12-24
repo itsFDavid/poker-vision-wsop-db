@@ -127,6 +127,8 @@ async def websocket_endpoint(ws: WebSocket):
                 if d["treys"] not in unique or d["conf"] > unique[d["treys"]]["conf"]:
                     unique[d["treys"]] = d
             cards = list(unique.values())
+            if len(cards) > 9:
+                cards = sorted(cards, key=lambda c: c["conf"], reverse=True)[:9]
 
             board, left_hand, right_hand = [], [], []
             if len(cards) == 9:
